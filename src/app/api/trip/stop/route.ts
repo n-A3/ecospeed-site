@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { saveTripSession } from "@/lib/trip-session-store";
+import { saveTripSession, updateRealTripData } from "@/lib/trip-session-store";
 
 type Body = {
   tripId: string;
@@ -10,6 +10,7 @@ type Body = {
   notes?: string;
   remainingCoords?: [number, number][];
   distanceKm?: number;
+  stopReason?: string;
   logbook?: Array<{
     id_segment: number;
     distance_km: number;
@@ -42,6 +43,16 @@ export async function POST(req: NextRequest) {
     distanceKm: Number(body.distanceKm ?? 0),
     logbook: Array.isArray(body.logbook) ? body.logbook : [],
   });
+
+  if (body.segmentIndex !== undefined && body.batteryPctBefore !== undefined && body.batteryPctAfter !== undefined) {
+    updateRealTripData(body.tripId, {
+      segmentIndex: body.segmentIndex,
+      reason: body.stopReason || body.notes || "Arrêt",
+      batteryBefore: body.batteryPctBefore,
+      batteryAfter: body.batteryPctAfter,
+      didRecharge: body.didRecharge ?? false,
+    });
+  }
 
   return NextResponse.json({ ok: true, session });
 }

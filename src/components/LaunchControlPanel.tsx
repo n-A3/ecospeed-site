@@ -62,6 +62,23 @@ export default function LaunchControlPanel() {
   const [pauseMsg, setPauseMsg] = useState("");
   const [resumeMsg, setResumeMsg] = useState("");
   const [weatherRefresh, setWeatherRefresh] = useState<string>("");
+  const [tripStatus, setTripStatus] = useState<"idle" | "active" | "paused" | "completed">("idle");
+  const [stopReason, setStopReason] = useState<"pause" | "recharge" | "custom">("pause");
+  const [customStopNote, setCustomStopNote] = useState("");
+  const [realTripData, setRealTripData] = useState<{
+    totalStops: number;
+    totalRecharges: number;
+    totalRechargeKwh: number;
+    totalRechargeCostEur: number;
+    stops: Array<{
+      segmentIndex: number;
+      reason: string;
+      batteryBefore: number;
+      batteryAfter: number;
+      didRecharge: boolean;
+      timestamp: string;
+    }>;
+  } | null>(null);
 
   const totalTripCostEco = useMemo(() => {
     if (!route) return 0;
@@ -74,6 +91,13 @@ export default function LaunchControlPanel() {
   }, [route]);
 
   const savingsEur = useMemo(() => totalTripCostLimit - totalTripCostEco, [totalTripCostEco, totalTripCostLimit]);
+
+  const realSavingsEur = useMemo(() => {
+    if (!route || !realTripData || tripStatus !== "completed") return null;
+    const realTotalCost = route.total_eco_cost_eur + realTripData.totalRechargeCostEur;
+    const normalTotalCost = route.total_limit_cost_eur + route.recharge_cost_limit_eur;
+    return normalTotalCost - realTotalCost;
+  }, [route, realTripData, tripStatus]);
 
   const submitRoute = async (e: FormEvent) => {
     e.preventDefault();
@@ -113,6 +137,8 @@ export default function LaunchControlPanel() {
       setRoute(data);
       setTripId(`trip-${Date.now()}`);
       setStopSegment(1);
+      setTripStatus("active");
+      setRealTripData(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erreur de calcul");
       setRoute(null);
@@ -126,6 +152,16 @@ export default function LaunchControlPanel() {
     const s = Math.max(1, Math.min(stopSegment, route.segments.length));
     const pointIdx = Math.max(0, Math.min(route.route_coordinates.length - 1, s));
     const remaining = route.route_coordinates.slice(pointIdx).map(([lat, lon]) => [lon, lat] as [number, number]);
+
+    let notes = "";
+    if (stopReason === "recharge") {
+      notes = didRecharge ? "Recharge effectuee par l utilisateur." : "Arret a la station de recharge.";
+    } else if (stopReason === "pause") {
+      notes = "Pause / Arret repos.";
+    } else {
+      notes = customStopNote || "Arret personnalise.";
+    }
+
     const r = await fetch("/api/trip/stop", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -133,9 +169,10 @@ export default function LaunchControlPanel() {
         tripId,
         segmentIndex: s,
         batteryPctBefore: batteryBefore,
-        didRecharge,
-        batteryPctAfter: didRecharge ? batteryAfter : batteryBefore,
-        notes: didRecharge ? "Recharge effectuee par l utilisateur." : "Arret sans recharge.",
+        didRecharge: stopReason === "recharge" && didRecharge,
+        batteryPctAfter: (stopReason === "recharge" && didRecharge) ? batteryAfter : batteryBefore,
+        notes,
+        stopReason: stopReason === "custom" ? customStopNote : stopReason,
         remainingCoords: remaining,
       }),
     });
@@ -144,7 +181,9 @@ export default function LaunchControlPanel() {
       setPauseMsg(`Pause impossible: ${data?.error || "erreur"}`);
       return;
     }
-    setPauseMsg(`Trajet en pause au segment ${s}. Batterie apres arret: ${didRecharge ? batteryAfter : batteryBefore}%`);
+    setTripStatus("paused");
+    const batteryLevel = (stopReason === "recharge" && didRecharge) ? batteryAfter : batteryBefore;
+    setPauseMsg(`✓ Trajet en pause au segment ${s}. Raison: ${notes} | Batterie: ${batteryLevel}%`);
   };
 
   const resumeTrip = async () => {
@@ -159,9 +198,30 @@ export default function LaunchControlPanel() {
       setResumeMsg(`Reprise impossible: ${data?.error || "erreur"}`);
       return;
     }
+    setTripStatus("active");
     const samples = Array.isArray(data?.weatherRefresh?.samples) ? data.weatherRefresh.samples.length : 0;
-    setResumeMsg("Trajet relance avec nouvelles conditions.");
+    setResumeMsg("✓ Trajet relance avec nouvelles conditions.");
     setWeatherRefresh(samples > 0 ? `${samples} echantillons meteo mis a jour.` : "Pas de meteo additionnelle disponible.");
+    setPauseMsg("");
+  };
+
+  const completeTrip = async () => {
+    if (!tripId) return;
+    const r = await fetch("/api/trip/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tripId }),
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      setResumeMsg(`Impossible de terminer le trajet: ${data?.error || "erreur"}`);
+      return;
+    }
+    setTripStatus("completed");
+    if (data.realData) {
+      setRealTripData(data.realData);
+    }
+    setResumeMsg("✓ Trajet terminé ! Vos économies réelles ont été calculées.");
   };
 
   return (
@@ -188,18 +248,80 @@ export default function LaunchControlPanel() {
             <p>Recharge eco: {route.recharge_needed_eco_kwh.toFixed(2)} kWh ({route.recharge_cost_eco_eur.toFixed(2)} EUR)</p>
             <p>Recharge normale: {route.recharge_needed_limit_kwh.toFixed(2)} kWh ({route.recharge_cost_limit_eur.toFixed(2)} EUR)</p>
             <p className="lp-strong">Cout total eco: {totalTripCostEco.toFixed(2)} EUR | Cout total normal: {totalTripCostLimit.toFixed(2)} EUR</p>
-            <p className="lp-strong">Gain total estime: {savingsEur.toFixed(2)} EUR</p>
-            <div className="lp-inline lp-topline">
-              <input type="number" value={stopSegment} min={1} max={route.segments.length} onChange={(e) => setStopSegment(Number(e.target.value))} placeholder="Segment arret" />
-              <input type="number" value={batteryBefore} min={1} max={100} onChange={(e) => setBatteryBefore(Number(e.target.value))} placeholder="% avant" />
-              <label className="lp-check"><input type="checkbox" checked={didRecharge} onChange={(e) => setDidRecharge(e.target.checked)} /> Recharge</label>
-              <input type="number" value={batteryAfter} min={1} max={100} onChange={(e) => setBatteryAfter(Number(e.target.value))} placeholder="% apres" />
-              <button type="button" onClick={pauseTrip}>Stop trajet</button>
-              <button type="button" onClick={resumeTrip}>Reprendre</button>
+
+            {tripStatus === "completed" && realTripData && realSavingsEur !== null ? (
+              <div className="lp-real-savings">
+                <h4>💰 Économies réelles de votre trajet</h4>
+                <p className="lp-strong lp-savings-highlight">Gain réel: {realSavingsEur.toFixed(2)} EUR</p>
+                <p>Arrêts effectués: {realTripData.totalStops} | Recharges: {realTripData.totalRecharges}</p>
+                <p>Énergie rechargée: {realTripData.totalRechargeKwh.toFixed(2)} kWh ({realTripData.totalRechargeCostEur.toFixed(2)} EUR)</p>
+                <p>Coût total réel: {(route.total_eco_cost_eur + realTripData.totalRechargeCostEur).toFixed(2)} EUR</p>
+              </div>
+            ) : (
+              <p className="lp-info">Les économies réelles seront calculées à la fin de votre trajet</p>
+            )}
+
+            <div className="lp-trip-status">
+              <p><strong>Statut du trajet:</strong> {
+                tripStatus === "active" ? "🚗 En cours" :
+                tripStatus === "paused" ? "⏸️ En pause" :
+                tripStatus === "completed" ? "✅ Terminé" :
+                "⏹️ Inactif"
+              }</p>
             </div>
-            {pauseMsg ? <p>{pauseMsg}</p> : null}
-            {resumeMsg ? <p>{resumeMsg}</p> : null}
-            {weatherRefresh ? <p>{weatherRefresh}</p> : null}
+
+            <div className="lp-stop-controls">
+              <h4>Gestion des arrêts</h4>
+              <div className="lp-inline">
+                <label>Type d'arrêt:</label>
+                <select value={stopReason} onChange={(e) => setStopReason(e.target.value as "pause" | "recharge" | "custom")}>
+                  <option value="pause">⏸️ Pause / Repos</option>
+                  <option value="recharge">🔌 Recharge</option>
+                  <option value="custom">📝 Personnalisé</option>
+                </select>
+              </div>
+
+              {stopReason === "custom" && (
+                <div className="lp-inline">
+                  <input
+                    type="text"
+                    value={customStopNote}
+                    onChange={(e) => setCustomStopNote(e.target.value)}
+                    placeholder="Raison de l'arrêt (ex: déjeuner, visite...)"
+                  />
+                </div>
+              )}
+
+              <div className="lp-inline lp-topline">
+                <input type="number" value={stopSegment} min={1} max={route.segments.length} onChange={(e) => setStopSegment(Number(e.target.value))} placeholder="Segment arrêt" />
+                <input type="number" value={batteryBefore} min={1} max={100} onChange={(e) => setBatteryBefore(Number(e.target.value))} placeholder="% batterie avant" />
+
+                {stopReason === "recharge" && (
+                  <>
+                    <label className="lp-check"><input type="checkbox" checked={didRecharge} onChange={(e) => setDidRecharge(e.target.checked)} /> Recharge effectuée</label>
+                    {didRecharge && (
+                      <input type="number" value={batteryAfter} min={1} max={100} onChange={(e) => setBatteryAfter(Number(e.target.value))} placeholder="% batterie après" />
+                    )}
+                  </>
+                )}
+              </div>
+
+              <div className="lp-inline lp-action-buttons">
+                <button type="button" onClick={pauseTrip} disabled={tripStatus === "paused" || tripStatus === "completed"}>
+                  ⏸️ Arrêter le trajet
+                </button>
+                <button type="button" onClick={resumeTrip} disabled={tripStatus !== "paused"}>
+                  ▶️ Reprendre le trajet
+                </button>
+                <button type="button" onClick={completeTrip} disabled={tripStatus === "completed"} className="complete-trip-btn">
+                  ✅ Terminer le trajet
+                </button>
+              </div>
+            </div>
+
+            {pauseMsg ? <p className="lp-status-msg lp-pause-msg">{pauseMsg}</p> : null}
+            {resumeMsg ? <p className="lp-status-msg lp-resume-msg">{resumeMsg}</p> : null}
+            {weatherRefresh ? <p className="lp-status-msg">{weatherRefresh}</p> : null}
           </div>
 
           <div className="lp-card">

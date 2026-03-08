@@ -3,6 +3,7 @@
 import Script from "next/script";
 import TestDriveTab from "@/components/TestDriveTab";
 import NewTripInsightsBridge from "@/components/NewTripInsightsBridge";
+import NearbyStations from "@/components/NearbyStations";
 
 export default function Home() {
   return (
@@ -10,6 +11,7 @@ export default function Home() {
       <noscript>You need to enable JavaScript to run this app.</noscript>
       <div id="root" />
       <NewTripInsightsBridge />
+      <NearbyStations />
       <TestDriveTab />
 
       <Script id="ecospeed-remove-badge" strategy="afterInteractive">
